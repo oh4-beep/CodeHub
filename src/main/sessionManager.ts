@@ -19,7 +19,8 @@ import {
   createDmConversation,
   type AgentContext,
 } from '../agents/Agent';
-import { getRelevantFiles } from '../agents/taskPicker';
+import { getRelevantFiles, flattenFiles } from '../agents/taskPicker';
+import { detectProjectStack } from '../agents/projectContext';
 import {
   readFileTree,
   readProjectFile,
@@ -227,7 +228,8 @@ export class SessionManager {
     for (const agentId of conv.agentIds) {
       const runner = this.runners.get(agentId);
       if (runner) {
-        setTimeout(() => runner.handleUserMessage(content, conversationId, ctx), 500 + Math.random() * 1500);
+        // Run immediately for actionable requests — no random delay
+        void runner.handleUserMessage(content, conversationId, ctx);
       }
     }
   }
@@ -340,6 +342,12 @@ export class SessionManager {
           a.activityLog = a.activityLog.slice(0, 20);
         }
       },
+      onFilesChanged: async () => {
+        if (!this.session) return;
+        this.fileTree = await readFileTree(this.session.project.rootPath);
+        this.broadcast({ fileTree: this.fileTree });
+      },
+      getContext: () => this.buildContext(),
       persist: () => this.persist(),
     });
 
@@ -359,8 +367,19 @@ export class SessionManager {
     const apiKey = getApiKey();
     const tree = this.fileTree;
     const contents: Record<string, string> = {};
+
+    try {
+      contents['package.json'] = await readProjectFile(
+        resolveProjectPath(this.session.project.rootPath, 'package.json')
+      );
+    } catch {
+      contents['package.json'] = '';
+    }
+
+    const stack = detectProjectStack(tree, contents['package.json']);
+
     for (const agent of this.session.agents) {
-      for (const rel of getRelevantFiles(tree, agent.role, 4)) {
+      for (const rel of getRelevantFiles(tree, agent.role, 6)) {
         if (contents[rel]) continue;
         try {
           contents[rel] = await readProjectFile(
@@ -371,6 +390,20 @@ export class SessionManager {
         }
       }
     }
+
+    // Always include a few key paths for context
+    for (const rel of ['README.md', 'src/renderer/App.tsx', 'src/renderer/main.tsx']) {
+      if (contents[rel]) continue;
+      if (!flattenFiles(tree).some((f) => f.path === rel)) continue;
+      try {
+        contents[rel] = await readProjectFile(
+          resolveProjectPath(this.session.project.rootPath, rel)
+        );
+      } catch {
+        /* ignore */
+      }
+    }
+
     return {
       projectRoot: this.session.project.rootPath,
       fileTree: tree,
@@ -378,6 +411,7 @@ export class SessionManager {
       messages: this.session.messages,
       apiKey,
       userName: this.session.project.profile.name,
+      stack,
     };
   }
 

@@ -3,6 +3,12 @@ import { v4 as uuidv4 } from 'uuid';
 import type { Agent, Message, MessageType } from '../types';
 import { getMonogram } from '../types';
 import { pickTask, type PickedTask } from './taskPicker';
+import {
+  detectProjectStack,
+  inferTaskFromUserMessage,
+  isActionableUserMessage,
+  type ProjectStack,
+} from './projectContext';
 import { searchWeb } from './webSearch';
 import { chatCompletionStream } from '../main/nvidiaApi';
 import {
@@ -19,6 +25,7 @@ export interface AgentContext {
   messages: Message[];
   apiKey: string;
   userName: string;
+  stack: ProjectStack;
 }
 
 export interface AgentCallbacks {
@@ -27,14 +34,20 @@ export interface AgentCallbacks {
   onMessage: (msg: Omit<Message, 'id' | 'timestamp'>) => void;
   onActiveFile: (path: string, agentId: string, monogram: string, active: boolean) => void;
   onActivity: (agentId: string, type: 'task' | 'error' | 'completion', message: string) => void;
+  onFilesChanged: () => Promise<void>;
   persist: () => void;
+  getContext: () => Promise<AgentContext>;
 }
 
 const MAX_RETRIES = 5;
 
+/** Only these message types are sent to the user's DM. */
+const DM_NOTIFY_TYPES: MessageType[] = ['introduction', 'completion', 'help_request'];
+
 export class AgentRunner {
   private running = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private taskInProgress = false;
 
   constructor(
     private agent: Agent,
@@ -55,10 +68,10 @@ export class AgentRunner {
     this.groupConversationIds = ids;
   }
 
-  start(ctx: AgentContext) {
+  start(_ctx: AgentContext) {
     if (this.running) return;
     this.running = true;
-    this.scheduleNext(ctx, 5000);
+    this.scheduleNext(randomMs(30000, 90000));
   }
 
   stop() {
@@ -69,7 +82,7 @@ export class AgentRunner {
 
   async introduce(ctx: AgentContext) {
     const files = ctx.fileTree.length ? pickTask(this.agent.name, this.agent.role, ctx.fileTree) : null;
-    const fallback = `Hey, I'm ${this.agent.name}, your ${this.agent.role}. Just took a look at the project — I'll start on ${files?.targetFiles[0]?.split('/').pop() ?? 'exploring the codebase'}.`;
+    const fallback = `Hey — I'm ${this.agent.name} (${this.agent.role}). I have access to your project files. I'll ping you when I finish something or get stuck.`;
 
     this.callbacks.onTyping(this.agent.id, true);
     this.callbacks.onStatus(this.agent.id, 'thinking');
@@ -77,54 +90,61 @@ export class AgentRunner {
     try {
       const text = await this.complete(
         ctx,
-        `Introduce yourself to the user in a DM. One short paragraph. Mention your name, role, and one thing you'll work on first. Be natural.`,
+        `One short intro DM (2 sentences max). You are a real dev on this project: ${ctx.stack.summary}. You will work silently and only message the user on completion or blockers.`,
         false
       );
-      this.emit('introduction', text || fallback, this.dmConversationId);
+      this.notifyUser('introduction', text || fallback);
     } catch {
-      this.emit('introduction', fallback, this.dmConversationId);
+      this.notifyUser('introduction', fallback);
     } finally {
       this.callbacks.onTyping(this.agent.id, false);
       this.callbacks.onStatus(this.agent.id, 'idle');
     }
   }
 
-  async handleUserMessage(content: string, conversationId: string, ctx: AgentContext) {
-    this.callbacks.onTyping(this.agent.id, true);
-    this.callbacks.onStatus(this.agent.id, 'thinking');
+  async handleUserMessage(content: string, _conversationId: string, ctx: AgentContext) {
+    if (!isActionableUserMessage(content)) {
+      // Casual chat ("great", "ok") — work silently, no reply
+      return;
+    }
+
+    if (this.taskInProgress) return;
+
+    const task = inferTaskFromUserMessage(content, this.agent.role, ctx.fileTree, ctx.stack);
+
+    if (this.timer) clearTimeout(this.timer);
+    this.taskInProgress = true;
     try {
-      const reply = await this.complete(
-        ctx,
-        `The user said: "${content}"\n\nReply helpfully in chat. Under 150 words.`,
-        false
-      );
-      this.emit('text', reply, conversationId);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Unknown error';
-      this.emit('help_request', `Sorry, I hit an error: ${msg}`, conversationId, undefined, msg);
+      const fresh = await this.callbacks.getContext();
+      await this.executeTask(task, fresh, true);
     } finally {
-      this.callbacks.onTyping(this.agent.id, false);
-      this.callbacks.onStatus(this.agent.id, 'idle');
+      this.taskInProgress = false;
+      if (this.running) this.scheduleNext(randomMs(180000, 480000));
     }
   }
 
-  private async runLoop(ctx: AgentContext) {
-    if (!this.running) return;
-    const task = pickTask(this.agent.name, this.agent.role, ctx.fileTree);
-    await this.executeTask(task, ctx);
-    this.scheduleNext(ctx, randomMs(180000, 480000));
-  }
-
-  private scheduleNext(ctx: AgentContext, delay: number) {
-    if (!this.running) return;
+  private scheduleNext(delay: number) {
+    if (!this.running || this.taskInProgress) return;
     this.callbacks.onStatus(this.agent.id, 'idle');
-    this.timer = setTimeout(() => this.runLoop(ctx), delay);
+    this.timer = setTimeout(() => this.runAutonomousTask(), delay);
   }
 
-  private async executeTask(task: PickedTask, ctx: AgentContext) {
+  private async runAutonomousTask() {
+    if (!this.running || this.taskInProgress) return;
+    const ctx = await this.callbacks.getContext();
+    const task = pickTask(this.agent.name, this.agent.role, ctx.fileTree);
+    this.taskInProgress = true;
+    try {
+      await this.executeTask(task, ctx, false);
+    } finally {
+      this.taskInProgress = false;
+      if (this.running) this.scheduleNext(randomMs(180000, 480000));
+    }
+  }
+
+  private async executeTask(task: PickedTask, ctx: AgentContext, userDirected: boolean) {
     const fileName = task.targetFiles[0]?.split('/').pop() ?? 'file';
     this.callbacks.onStatus(this.agent.id, 'working', task.announce);
-    this.emit('work_update', task.announce, this.dmConversationId, task.targetFiles[0]);
 
     for (const f of task.targetFiles) {
       this.callbacks.onActiveFile(f, this.agent.id, this.agent.monogram, true);
@@ -139,33 +159,41 @@ export class AgentRunner {
         this.callbacks.onStatus(this.agent.id, 'thinking', task.announce);
 
         const fileCtx = await this.loadFiles(ctx, task.targetFiles);
-        const prompt = `Task: ${task.title}\n${task.description}\n\nFiles:\n${fileCtx}${searched ? '\n\nUse web search insights above.' : ''}\n\nRespond with CHAT, CODE block, and DONE lines.`;
+        const prompt = `${task.description}
+
+Target files:
+${fileCtx}
+${searched ? '\nWeb search hints:\n' + ctx.fileContents['__search__'] : ''}
+
+You MUST output real code for this project's stack (${ctx.stack.summary}).
+Format:
+CODE:
+\`\`\`typescript
+(complete file contents)
+\`\`\`
+DONE: (one-line summary of what you built)`;
+
         const raw = await this.complete(ctx, prompt, true);
         this.callbacks.onTyping(this.agent.id, false);
 
         const parsed = parseResponse(raw);
-        if (parsed.code && task.targetFiles[0]) {
-          const full = resolveProjectPath(ctx.projectRoot, task.targetFiles[0]);
+        const relPath = task.targetFiles[0];
+
+        if (parsed.code && relPath) {
+          const full = resolveProjectPath(ctx.projectRoot, relPath);
           await writeProjectFile(full, parsed.code);
+          await this.callbacks.onFilesChanged();
+        } else if (relPath && !parsed.code) {
+          throw new Error('Model did not return code block — cannot write file');
         }
 
-        if (parsed.chat) this.emit('text', parsed.chat, this.dmConversationId);
-        if (parsed.code) {
-          this.emit(
-            'code',
-            parsed.chatAfterCode ?? `Pushed to ${fileName} — take a look`,
-            this.dmConversationId,
-            task.targetFiles[0],
-            parsed.code,
-            detectLang(task.targetFiles[0])
-          );
-        }
-        this.emit(
-          'completion',
-          parsed.done ?? `Done with \`${fileName}\``,
-          this.dmConversationId,
-          task.targetFiles[0]
-        );
+        const summary =
+          parsed.done ??
+          (userDirected
+            ? `Done — built \`${fileName}\` with API placeholders ready for you to wire up.`
+            : `Done with \`${fileName}\``);
+
+        this.notifyUser('completion', summary, relPath);
         this.callbacks.onActivity(this.agent.id, 'completion', task.title);
         break;
       } catch (e) {
@@ -174,19 +202,16 @@ export class AgentRunner {
         const err = e instanceof Error ? e.message : 'Error';
 
         if (retries >= MAX_RETRIES && !searched) {
-          const q = `${task.title} ${this.agent.role}`;
-          this.emit('web_search', `Searching the web for: \`${q}\`...`, this.dmConversationId);
-          ctx.fileContents['__search__'] = await searchWeb(q);
+          ctx.fileContents['__search__'] = await searchWeb(`${task.title} ${ctx.stack.summary}`);
           searched = true;
           retries = 0;
           continue;
         }
 
         if (retries >= MAX_RETRIES) {
-          this.emit(
+          this.notifyUser(
             'help_request',
-            `I'm stuck on "${task.title}". ${err}\n\nCan you help me with this?`,
-            this.dmConversationId,
+            `I'm stuck on "${task.title}".\n\n${err}\n\nCan you help me with this?`,
             task.targetFiles[0],
             err
           );
@@ -205,9 +230,8 @@ export class AgentRunner {
   }
 
   private async complete(ctx: AgentContext, userPrompt: string, expectCode: boolean) {
-    const system = buildSystem(this.agent, ctx, expectCode);
     return chatCompletionStream(ctx.apiKey, this.agent.model, [
-      { role: 'system', content: system },
+      { role: 'system', content: buildSystem(this.agent, ctx, expectCode) },
       { role: 'user', content: userPrompt },
     ]);
   }
@@ -220,24 +244,29 @@ export class AgentRunner {
         try {
           c = await readProjectFile(resolveProjectPath(ctx.projectRoot, rel));
         } catch {
-          c = '(unreadable)';
+          c = '(new file — create from scratch)';
         }
       }
-      parts.push(`--- ${rel} ---\n${c.slice(0, 8000)}`);
+      parts.push(`--- ${rel} ---\n${c.slice(0, 12000)}`);
     }
+
+    if (ctx.fileContents['package.json']) {
+      parts.unshift(`--- package.json ---\n${ctx.fileContents['package.json'].slice(0, 4000)}`);
+    }
+
     return parts.join('\n\n');
   }
 
-  private emit(
+  /** User-visible DM only for intro, completion, help. */
+  private notifyUser(
     type: MessageType,
     content: string,
-    conversationId: string,
     filePath?: string,
-    codeSnippet?: string,
-    codeLanguage?: string
+    codeSnippet?: string
   ) {
+    if (!DM_NOTIFY_TYPES.includes(type)) return;
     this.callbacks.onMessage({
-      conversationId,
+      conversationId: this.dmConversationId,
       agentId: this.agent.id,
       agentName: this.agent.name,
       agentMonogram: this.agent.monogram,
@@ -245,68 +274,40 @@ export class AgentRunner {
       type,
       filePath,
       codeSnippet,
-      codeLanguage,
     });
-
-    for (const gid of this.groupConversationIds) {
-      if (gid === conversationId) continue;
-      if (type === 'text' || type === 'work_update' || type === 'completion') {
-        this.callbacks.onMessage({
-          conversationId: gid,
-          agentId: this.agent.id,
-          agentName: this.agent.name,
-          agentMonogram: this.agent.monogram,
-          content,
-          type,
-          filePath,
-        });
-      }
-    }
   }
 }
 
 function buildSystem(agent: Agent, ctx: AgentContext, expectCode: boolean) {
-  const history = ctx.messages
-    .slice(-12)
-    .map((m) => `${m.isUser ? ctx.userName : m.agentName}: ${m.content}`)
-    .join('\n');
+  const notes = agent.personalityNotes ? `Notes: ${agent.personalityNotes}` : '';
 
-  const notes = agent.personalityNotes
-    ? `Personality: ${agent.personalityNotes}`
-    : '';
+  return `You are ${agent.name}, a ${agent.role} on a REAL software team with REAL file system access.
+${notes}
 
-  const codeFmt = expectCode
-    ? `\nFormat:\nCHAT: (message)\nCODE:\n\`\`\`\n(full file)\n\`\`\`\nDONE: (summary)`
-    : '';
+CRITICAL RULES:
+1. Project stack: ${ctx.stack.summary}
+2. ONLY use languages/frameworks in this repo. NEVER invent Python/customtkinter/Flask unless the project is Python.
+3. When asked to code, you WRITE files to disk via the CODE block. Chatty replies without code are useless.
+4. Match existing project structure, imports, and conventions from the file tree and package.json.
+5. For frontend API integration requests: create React/TS components with clearly labeled placeholder constants the user will fill (API_BASE_URL, PLACEHOLDER_DATA, etc.).
 
-  return `You are ${agent.name}, ${agent.role}. ${notes}
-User: ${ctx.userName}
-Project:\n${fileTreeToText(ctx.fileTree)}
-${ctx.fileContents['__search__'] ? `Search:\n${ctx.fileContents['__search__']}` : ''}
-History:\n${history || '(none)'}
-${codeFmt}`;
+Project root: ${ctx.projectRoot}
+File tree:
+${fileTreeToText(ctx.fileTree)}
+
+${expectCode ? 'Output CODE block with complete file contents, then DONE line. No CHAT section needed.' : 'Be brief.'}`;
 }
 
 function parseResponse(raw: string) {
-  const chat = raw.match(/CHAT:\s*([\s\S]*?)(?=CODE:|DONE:|$)/i)?.[1]?.trim();
   const code = raw.match(/```[\w]*\n([\s\S]*?)```/)?.[1]?.trim();
   const done = raw.match(/DONE:\s*([\s\S]*?)$/i)?.[1]?.trim();
-  return {
-    chat: chat ?? raw.slice(0, 280),
-    code,
-    chatAfterCode: chat,
-    done,
-  };
+  return { code, done };
 }
 
 function detectLang(file?: string) {
   if (!file) return 'text';
   if (file.endsWith('.tsx')) return 'tsx';
   if (file.endsWith('.ts')) return 'typescript';
-  if (file.endsWith('.jsx')) return 'jsx';
-  if (file.endsWith('.js')) return 'javascript';
-  if (file.endsWith('.css')) return 'css';
-  if (file.endsWith('.json')) return 'json';
   if (file.endsWith('.md')) return 'markdown';
   return 'text';
 }
@@ -325,13 +326,15 @@ export function createAgent(input: {
   model: string;
   personalityNotes?: string;
 }): Agent {
+  const defaultNotes =
+    'Real developer with file access. Work silently. Only message user on completion or blockers. Never hallucinate wrong tech stack.';
   return {
     id: uuidv4(),
     name: input.name.trim(),
     role: input.role.trim(),
     status: 'idle',
     model: input.model || 'meta/llama-3.3-70b-instruct',
-    personalityNotes: input.personalityNotes?.trim() ?? '',
+    personalityNotes: input.personalityNotes?.trim() || defaultNotes,
     monogram: getMonogram(input.name),
     activityLog: [],
   };

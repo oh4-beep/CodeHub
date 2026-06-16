@@ -57,6 +57,7 @@ export interface PickedTask {
   description: string;
   targetFiles: string[];
   announce: string;
+  userDirected?: boolean;
 }
 
 export function pickTask(
@@ -65,13 +66,16 @@ export function pickTask(
   fileTree: FileNode[]
 ): PickedTask {
   const files = getRelevantFiles(fileTree, role);
-  const target = files[0] ?? 'README.md';
+  // Deprioritize README for autonomous work — docs aren't coding tasks
+  const coding = files.filter((f) => !f.endsWith('README.md') && f !== 'README.md');
+  const pool = coding.length ? coding : files;
+  const target = pool[0] ?? 'src/index.ts';
   const fileName = target.split('/').pop() ?? target;
 
   return {
     title: `Improve ${fileName}`,
-    description: `As ${agentName} (${role}), review and improve ${target}. Output complete working code.`,
-    targetFiles: files.slice(0, 2),
+    description: `As ${agentName} (${role}), review and improve ${target}. Output complete working code matching the project's existing stack. Read package.json and neighboring files for conventions.`,
+    targetFiles: [target],
     announce: `Started working on \`${fileName}\``,
   };
 }
