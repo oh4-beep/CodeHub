@@ -8,14 +8,21 @@ let mainWindow: BrowserWindow | null = null;
 let sessionManager: SessionManager;
 const isDev = !app.isPackaged;
 
+function appIconPath() {
+  const root = isDev ? process.cwd() : path.join(process.resourcesPath, '..');
+  return path.join(root, 'build/icon.png');
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 840,
     minWidth: 960,
     minHeight: 640,
+    title: 'CodeHub',
     titleBarStyle: 'hiddenInset',
     backgroundColor: '#FFFFFF',
+    icon: appIconPath(),
     show: false,
     webPreferences: {
       preload: path.join(__dirname, '../preload/preload.js'),
@@ -93,6 +100,9 @@ function registerIpc() {
 }
 
 app.whenReady().then(() => {
+  if (process.platform === 'darwin') {
+    app.setName('CodeHub');
+  }
   registerIpc();
   createWindow();
   app.on('activate', () => {

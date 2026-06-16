@@ -42,12 +42,11 @@
   "build": {
     "appId": "com.codehub.app",
     "productName": "CodeHub",
+    "icon": "build/icon.icns",
     "mac": {
       "category": "public.app-category.developer-tools",
-      "target": [
-        "dmg",
-        "zip"
-      ]
+      "icon": "build/icon.icns",
+      "target": ["dmg", "zip"]
     },
     "directories": {
       "output": "release"

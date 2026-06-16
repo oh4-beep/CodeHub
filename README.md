@@ -48,13 +48,25 @@ npm run dev
 4. Add AI teammates from **AI Agents → Add agent +**
 5. Chat via DMs or create group chats from **Messages**
 
-## Build
+## Build & install
 
 ```bash
 npm run build
 ```
 
-Output: `release/`
+Outputs in `release/`:
+
+- **`CodeHub.app`** — `release/mac-arm64/CodeHub.app`
+- **`CodeHub-2.0.0-arm64.dmg`** — drag to Applications to install
+- **`CodeHub-2.0.0-arm64-mac.zip`**
+
+Open the app:
+
+```bash
+open release/mac-arm64/CodeHub.app
+```
+
+Or mount the DMG and drag **CodeHub** to Applications.
 
 ## Stack
 
