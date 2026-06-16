@@ -1,10 +1,10 @@
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
-import OpenAI from 'openai';
 import type { Agent, Message, MessageType } from '../types';
 import { getMonogram } from '../types';
 import { pickTask, type PickedTask } from './taskPicker';
 import { searchWeb } from './webSearch';
+import { chatCompletionStream } from '../main/nvidiaApi';
 import {
   fileTreeToText,
   readProjectFile,
@@ -205,30 +205,11 @@ export class AgentRunner {
   }
 
   private async complete(ctx: AgentContext, userPrompt: string, expectCode: boolean) {
-    if (!ctx.apiKey) throw new Error('NVIDIA API key not configured');
-
-    const client = new OpenAI({
-      apiKey: ctx.apiKey,
-      baseURL: 'https://integrate.api.nvidia.com/v1',
-    });
-
     const system = buildSystem(this.agent, ctx, expectCode);
-    const stream = await client.chat.completions.create({
-      model: this.agent.model,
-      messages: [
-        { role: 'system', content: system },
-        { role: 'user', content: userPrompt },
-      ],
-      stream: true,
-      max_tokens: 4096,
-      temperature: 0.7,
-    });
-
-    let out = '';
-    for await (const chunk of stream) {
-      out += chunk.choices[0]?.delta?.content ?? '';
-    }
-    return out;
+    return chatCompletionStream(ctx.apiKey, this.agent.model, [
+      { role: 'system', content: system },
+      { role: 'user', content: userPrompt },
+    ]);
   }
 
   private async loadFiles(ctx: AgentContext, paths: string[]) {
@@ -349,7 +330,7 @@ export function createAgent(input: {
     name: input.name.trim(),
     role: input.role.trim(),
     status: 'idle',
-    model: input.model,
+    model: input.model || 'meta/llama-3.3-70b-instruct',
     personalityNotes: input.personalityNotes?.trim() ?? '',
     monogram: getMonogram(input.name),
     activityLog: [],

@@ -12,10 +12,12 @@ export default function SettingsView() {
   const [name, setName] = useState(session?.profile.name ?? '');
   const [role, setRole] = useState(session?.profile.role ?? '');
   const [models, setModels] = useState<Record<string, string>>({});
+  const [availableModels, setAvailableModels] = useState<string[]>(NVIDIA_MODELS);
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
     window.electronAPI.getApiKey().then(setApiKey);
+    window.electronAPI.getModels().then(setAvailableModels).catch(() => setAvailableModels(NVIDIA_MODELS));
     const m: Record<string, string> = {};
     agents.forEach((a) => (m[a.id] = a.model));
     setModels(m);
@@ -23,6 +25,8 @@ export default function SettingsView() {
 
   const saveKey = async () => {
     await window.electronAPI.setApiKey(apiKey);
+    const live = await window.electronAPI.getModels();
+    setAvailableModels(live.length ? live : NVIDIA_MODELS);
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
   };
@@ -110,7 +114,7 @@ export default function SettingsView() {
                   onChange={(e) => setModels({ ...models, [a.id]: e.target.value })}
                   className="flex-1 rounded-input border border-border px-2 py-1.5 text-sm"
                 >
-                  {NVIDIA_MODELS.map((m) => (
+                  {(availableModels.includes(a.model) ? availableModels : [a.model, ...availableModels]).map((m) => (
                     <option key={m} value={m}>{m}</option>
                   ))}
                 </select>

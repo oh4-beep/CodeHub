@@ -18,10 +18,19 @@ const store = new Store<StoreSchema>({
 });
 
 export function getApiKey(): string {
-  const encrypted = store.get('nvidiaApiKeyEncrypted');
-  if (!encrypted || !safeStorage.isEncryptionAvailable()) return '';
+  const stored = store.get('nvidiaApiKeyEncrypted');
+  if (!stored) return process.env.NVIDIA_API_KEY ?? '';
+
+  if (safeStorage.isEncryptionAvailable()) {
+    try {
+      return safeStorage.decryptString(Buffer.from(stored, 'base64'));
+    } catch {
+      // Fall through — may have been saved without encryption
+    }
+  }
+
   try {
-    return safeStorage.decryptString(Buffer.from(encrypted, 'base64'));
+    return Buffer.from(stored, 'base64').toString('utf-8');
   } catch {
     return process.env.NVIDIA_API_KEY ?? '';
   }
@@ -32,12 +41,14 @@ export function setApiKey(key: string): void {
     store.set('nvidiaApiKeyEncrypted', '');
     return;
   }
-  if (!safeStorage.isEncryptionAvailable()) {
-    store.set('nvidiaApiKeyEncrypted', Buffer.from(key).toString('base64'));
+
+  if (safeStorage.isEncryptionAvailable()) {
+    const encrypted = safeStorage.encryptString(key);
+    store.set('nvidiaApiKeyEncrypted', encrypted.toString('base64'));
     return;
   }
-  const encrypted = safeStorage.encryptString(key);
-  store.set('nvidiaApiKeyEncrypted', encrypted.toString('base64'));
+
+  store.set('nvidiaApiKeyEncrypted', Buffer.from(key, 'utf-8').toString('base64'));
 }
 
 export function saveSession(session: PersistedSession): void {

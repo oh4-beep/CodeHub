@@ -38,6 +38,7 @@ const electronAPI = {
   openInEditor: (filePath: string): Promise<void> =>
     ipcRenderer.invoke('file:open', filePath),
   getApiKey: (): Promise<string> => ipcRenderer.invoke('settings:get-api-key'),
+  getModels: (): Promise<string[]> => ipcRenderer.invoke('settings:get-models'),
   setApiKey: (key: string): Promise<void> =>
     ipcRenderer.invoke('settings:set-api-key', key),
   updateProfile: (profile: UserProfile): Promise<void> =>

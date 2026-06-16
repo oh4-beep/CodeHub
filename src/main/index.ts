@@ -9,8 +9,8 @@ let sessionManager: SessionManager;
 const isDev = !app.isPackaged;
 
 function appIconPath() {
-  const root = isDev ? process.cwd() : path.join(process.resourcesPath, '..');
-  return path.join(root, 'build/icon.png');
+  if (!isDev) return undefined;
+  return path.join(process.cwd(), 'build/icon.png');
 }
 
 function createWindow() {
@@ -94,6 +94,7 @@ function registerIpc() {
   ipcMain.handle('settings:set-api-key', (_e, key: string) => {
     sessionManager.handleSetApiKey(key);
   });
+  ipcMain.handle('settings:get-models', () => sessionManager.handleGetModels());
   ipcMain.handle('profile:update', (_e, profile: UserProfile) =>
     sessionManager.updateProfile(profile)
   );

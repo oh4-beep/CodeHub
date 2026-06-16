@@ -131,12 +131,15 @@ export interface AppState {
 
 export const NVIDIA_MODELS = [
   'meta/llama-3.3-70b-instruct',
-  'nvidia/nemotron-4-340b-instruct',
+  'meta/llama-3.1-70b-instruct',
+  'meta/llama-3.1-8b-instruct',
+  'nvidia/llama-3.3-nemotron-super-49b-v1',
+  'nvidia/nemotron-3-super-120b-a12b',
+  'nvidia/nvidia-nemotron-nano-9b-v2',
   'mistralai/mixtral-8x7b-instruct',
-  'meta/llama-3.1-405b-instruct',
-  'mistralai/mistral-large-2-instruct',
-  'google/gemma-2-27b-it',
-  'microsoft/phi-3-medium-128k-instruct',
+  'mistralai/mistral-nemotron',
+  'google/gemma-2-2b-it',
+  'microsoft/phi-4-mini-instruct',
 ];
 
 export interface ElectronAPI {
@@ -160,6 +163,7 @@ export interface ElectronAPI {
   readFile: (filePath: string) => Promise<string>;
   openInEditor: (filePath: string) => Promise<void>;
   getApiKey: () => Promise<string>;
+  getModels: () => Promise<string[]>;
   setApiKey: (key: string) => Promise<void>;
   updateProfile: (profile: UserProfile) => Promise<void>;
   closeProject: () => Promise<void>;

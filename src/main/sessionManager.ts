@@ -31,10 +31,13 @@ import {
   getApiKey,
   loadSession,
   saveSession,
-  updateSessionPartial,
-  deleteSession,
   setApiKey,
 } from './dataStore';
+import {
+  fetchAccountModels,
+  invalidateModelCache,
+  pickModel,
+} from './nvidiaApi';
 
 export class SessionManager {
   private session: PersistedSession | null = null;
@@ -104,6 +107,21 @@ export class SessionManager {
   private async bootProject() {
     if (!this.session) return;
     this.fileTree = await readFileTree(this.session.project.rootPath);
+
+    const apiKey = getApiKey();
+    if (apiKey) {
+      const available = await fetchAccountModels(apiKey);
+      let changed = false;
+      for (const agent of this.session.agents) {
+        const resolved = pickModel(agent.model, available);
+        if (agent.model !== resolved) {
+          agent.model = resolved;
+          changed = true;
+        }
+      }
+      if (changed) this.persist();
+    }
+
     this.watcher = watchProject(this.session.project.rootPath, async () => {
       if (!this.session) return;
       this.fileTree = await readFileTree(this.session.project.rootPath);
@@ -260,10 +278,15 @@ export class SessionManager {
 
   handleSetApiKey(key: string) {
     setApiKey(key);
+    invalidateModelCache();
   }
 
   handleGetApiKey() {
     return getApiKey();
+  }
+
+  async handleGetModels(): Promise<string[]> {
+    return fetchAccountModels(getApiKey());
   }
 
   private startRunner(agent: Agent): AgentRunner {
